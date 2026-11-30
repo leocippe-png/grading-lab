@@ -137,41 +137,60 @@ async function anthropic(prompt, images, env) {
     headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({ model, max_tokens: 4096, messages: [{ role: "user", content }] })
   });
-  if (!r.ok) throw upstreamError(r.status, "Claude API");
+  if (!r.ok) throw await upstreamDetail(r, "Claude API");
   const d = await r.json();
   const text = (d.content || []).filter(c => c.type === "text").map(c => c.text).join("");
   return { text, provider: "anthropic", model: d.model || model, usage: d.usage || null };
 }
 
-let gemModel = null;
-async function geminiModel(env) {
-  if (env.GEMINI_MODEL) return env.GEMINI_MODEL;
-  if (gemModel) return gemModel;
+let gemModels = null;
+async function geminiModels(env) {
+  if (env.GEMINI_MODEL) return [env.GEMINI_MODEL];
+  if (gemModels) return gemModels;
   const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", { headers: { "x-goog-api-key": env.GEMINI_API_KEY } });
-  if (!r.ok) throw upstreamError(r.status, "Gemini");
+  if (!r.ok) throw await upstreamDetail(r, "Gemini");
   const d = await r.json();
   const ver = n => (n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1] * 1;
   const names = (d.models || []).filter(m => (m.supportedGenerationMethods || []).includes("generateContent")).map(m => String(m.name).replace(/^models\//, ""));
   const flash = names.filter(n => /^gemini-\d+(\.\d+)?-flash$/.test(n)).sort((a, b) => ver(b) - ver(a));
-  gemModel = flash[0] || names.find(n => n === "gemini-flash-latest") || names.find(n => /flash/.test(n) && !/lite|image|tts|live|audio/.test(n));
-  if (!gemModel) throw new HttpError(503, "ai_not_configured", "Nessun modello Gemini Flash disponibile per questa chiave");
-  return gemModel;
+  const extra = names.filter(n => n === "gemini-flash-latest" || /^gemini-\d+(\.\d+)?-flash-lite$/.test(n)).sort((a, b) => ver(b) - ver(a));
+  gemModels = [...flash, ...extra].slice(0, 4);
+  if (!gemModels.length) throw new HttpError(503, "ai_not_configured", "Nessun modello Gemini Flash disponibile per questa chiave");
+  return gemModels;
+}
+const geminiModel = async env => (await geminiModels(env))[0];
+
+async function upstreamDetail(r, who) {
+  let msg = ""; try { const j = await r.json(); msg = (j.error && (j.error.message || j.error.status)) || ""; } catch {}
+  const e = upstreamError(r.status, who);
+  e.message += " (HTTP " + r.status + (msg ? ": " + String(msg).slice(0, 160) : "") + ")";
+  e.upstream = r.status;
+  return e;
 }
 
 async function gemini(prompt, images, env) {
-  const model = await geminiModel(env);
   const parts = images.map(im => ({ inline_data: { mime_type: im.type, data: im.data } }));
   parts.push({ text: prompt });
   const base = "https://generativelanguage.googleapis.com/v1beta/models/";
-  const r = await fetch(base + encodeURIComponent(model) + ":generateContent", {
-    method: "POST",
-    headers: { "x-goog-api-key": env.GEMINI_API_KEY, "content-type": "application/json" },
-    body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json" } })
-  });
-  if (!r.ok) throw upstreamError(r.status, "Gemini");
-  const d = await r.json();
-  const text = (((d.candidates || [])[0] || {}).content || { parts: [] }).parts.map(p => p.text || "").join("");
-  return { text, provider: "gemini", model, usage: d.usageMetadata || null };
+  let last = null;
+  for (const model of await geminiModels(env)) {
+    const r = await fetch(base + encodeURIComponent(model) + ":generateContent", {
+      method: "POST",
+      headers: { "x-goog-api-key": env.GEMINI_API_KEY, "content-type": "application/json" },
+      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json" } })
+    });
+    if (r.ok) {
+      const d = await r.json();
+      const text = (((d.candidates || [])[0] || {}).content || { parts: [] }).parts.map(p => p.text || "").join("");
+      if (text) return { text, provider: "gemini", model, usage: d.usageMetadata || null };
+      last = new HttpError(502, "bad_response", "Gemini ha risposto senza testo (" + (((d.candidates || [])[0] || {}).finishReason || (d.promptFeedback && d.promptFeedback.blockReason) || "vuoto") + ")");
+      continue;
+    }
+    last = await upstreamDetail(r, "Gemini");
+    // chiave non valida: inutile provare altri modelli
+    if (r.status === 401 || r.status === 403) break;
+  }
+  throw last;
 }
 
 /* ---------- prezzi gratuiti: TCGdex (Cardmarket, raw) + PokemonPriceTracker (gradati) ---------- */

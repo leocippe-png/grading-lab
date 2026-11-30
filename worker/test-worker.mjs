@@ -15,7 +15,7 @@ async function token(over = {}) {
 }
 
 const calls = [];
-let anthropicStatus = 200, pcBody = null, lastGemini = "", pptAuth = "", pptStatus = 200;
+let anthropicStatus = 200, pcBody = null, lastGemini = "", gemFail = false, pptAuth = "", pptStatus = 200;
 globalThis.fetch = async (url, init = {}) => {
   url = String(url); calls.push({ url, init });
   if (url.includes("securetoken@system")) return new Response(JSON.stringify({ keys: [jwk] }), { headers: { "Cache-Control": "public, max-age=3600" } });
@@ -28,6 +28,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (url.startsWith("https://generativelanguage.googleapis.com/v1beta/models?")) return Response.json({ models: [
     { name: "models/gemini-3.6-flash", supportedGenerationMethods: ["generateContent"] }, { name: "models/gemini-3.8-flash", supportedGenerationMethods: ["generateContent"] },
     { name: "models/gemini-3.8-flash-lite", supportedGenerationMethods: ["generateContent"] }, { name: "models/gemini-3.9-pro", supportedGenerationMethods: ["generateContent"] } ] });
+  if (url.includes("gemini-3.8-flash:generateContent") && gemFail) { lastGemini = url; return Response.json({ error: { code: 404, message: "model not found", status: "NOT_FOUND" } }, { status: 404 }); }
   if (url.startsWith("https://generativelanguage.googleapis.com/")) { lastGemini = url; return Response.json({ candidates: [{ content: { parts: [{ text: '{"name":"Lugia"}' }] } }] }); }
   if (url.startsWith("https://api.tcgdex.net/v2/en/cards?name=")) return Response.json([{ id: "ecard2-149", localId: "149" }, { id: "30th-121", localId: "121" }, { id: "30th-c-029", localId: "029" }, { id: "x-121", localId: "121" }]);
   if (url.startsWith("https://api.tcgdex.net/v2/it/cards?name=")) return Response.json([]);
@@ -70,6 +71,7 @@ r = await call("/analyze", { method: "POST", body: { prompt: "x", images: [{ typ
 anthropicStatus = 429; r = await call("/analyze", { method: "POST", body: { prompt: "x", images: [img] } }); assert.equal(r.body.error, "rate_limited"); ok("429 a monte -> rate_limited");
 anthropicStatus = 401; r = await call("/analyze", { method: "POST", body: { prompt: "x", images: [img] } }); assert.equal(r.body.error, "ai_key_invalid"); anthropicStatus = 200; ok("chiave errata -> ai_key_invalid");
 r = await call("/analyze", { method: "POST", body: { prompt: "x", images: [img] }, e: { ...env, GEMINI_API_KEY: "g" } }); assert.equal(r.body.provider, "gemini"); assert.equal(r.body.model, "gemini-3.8-flash"); assert.match(lastGemini, /gemini-3\.8-flash:generateContent/); ok("Gemini prioritario, sceglie l'ultimo Flash");
+gemFail = true; r = await call("/analyze", { method: "POST", body: { prompt: "x", images: [img] }, e: { ...env, GEMINI_API_KEY: "g" } }); assert.equal(r.status, 200); assert.equal(r.body.model, "gemini-3.6-flash"); gemFail = false; ok("se un modello fallisce passa al successivo");
 r = await call("/analyze", { method: "POST", body: { prompt: "x", images: [img] }, e: { ...env, ANTHROPIC_API_KEY: "" } }); assert.equal(r.status, 503); assert.equal(r.body.error, "ai_not_configured"); ok("nessuna chiave -> 503");
 
 // prezzi gratuiti
