@@ -491,17 +491,21 @@ async function prices(r){const q=r.pc_query||[r.name,r.number].join(' ');
 let api=null;try{api=await window.claude?.use?.('prices')}catch(e){}
 if(!api){priceState='unavailable';$('psrc').textContent='Prezzi live non collegati: compilali dai link sotto.';fillPrices();return}
 const d=new Date().toLocaleDateString('it-IT');
-try{const j=await api.lookup(q);
+const lang=/giappon|japan/i.test(r.language||'')?'ja':/italian/i.test(r.language||'')?'it':'en';
+try{const j=await api.lookup({q,name:r.name,number:r.number,set:r.set,lang});
 if(!j||!j.found){pcj={q,d};priceState='missing';srcText()}
-else{pcj={product:j.product,ungraded:j.ungraded,psa8:j.psa8,grade9:j.grade9,psa10:j.psa10,bgs95:j.bgs95,bgs10:j.bgs10,q,d};convert();priceState=KEYS.some(k=>okn(vals[k]))?'ok':'missing';srcText()}}
-catch(e){priceState='error';const PM={prices_not_configured:'token PriceCharting non impostato nel server',offline:'sei offline',not_granted:'accesso scaduto',rate_limited:'troppe richieste, riprova tra qualche secondo',unavailable:'PriceCharting non risponde'};
+else{pcj={product:j.product,rawEur:j.rawEur,graded:j.graded,tcg:j.tcgdex,ungraded:j.ungraded,psa8:j.psa8,grade9:j.grade9,psa10:j.psa10,bgs95:j.bgs95,bgs10:j.bgs10,q,d};convert();priceState=KEYS.some(k=>okn(vals[k]))?'ok':'missing';srcText()}}
+catch(e){priceState='error';const PM={prices_not_configured:'token PriceCharting non impostato nel server',offline:'sei offline',not_granted:'accesso scaduto',rate_limited:'troppe richieste, riprova tra qualche secondo',unavailable:'servizio prezzi non disponibile'};
 $('psrc').textContent='Prezzi non letti ('+(PM[e?.code]||e?.message||'errore')+'): compilali dai link o riprova.'}
 fillPrices()}
 function convert(){if(!pcj)return;const fx=num($('fx').value)||0.86;const e=x=>x?Math.round(x*fx):undefined;
-const m={raw:e(pcj.ungraded),g8:e(pcj.psa8),g9:e(pcj.grade9),g95:e(pcj.bgs95),g10p:e(pcj.psa10),g10b:e(pcj.bgs10)};
+const m={raw:okn(pcj.rawEur)?Math.round(pcj.rawEur*100)/100:e(pcj.ungraded),g8:e(pcj.psa8),g9:e(pcj.grade9),g95:e(pcj.bgs95),g10p:e(pcj.psa10),g10b:e(pcj.bgs10)};
 KEYS.forEach(k=>{if(!manual.has(k))vals[k]=m[k]})}
 function srcText(){if(!pcj)return;const fx=num($('fx').value)||0.86;
-$('psrc').textContent=priceState==='missing'?`PriceCharting non ha prezzi per "${pcj.q}": inseriscili a mano dai link.`:`Fonte: PriceCharting${pcj.product?' — '+pcj.product:''}, convertiti a ${fmtIn(fx)} €/$, ${pcj.d}. "Grade 9" vale per PSA 9 e BGS 9. Controlla anche Cardmarket per il raw UE.`}
+const GM={rate_limited:'crediti PokemonPriceTracker finiti per oggi',key_invalid:'chiave PokemonPriceTracker non valida',unavailable:'PokemonPriceTracker non risponde',not_configured:'PokemonPriceTracker non collegato'};
+const raw=okn(pcj.rawEur)?`raw da Cardmarket (media 30 giorni, via TCGdex${pcj.tcg?.id?' · '+pcj.tcg.id:''})`:'raw non trovato su Cardmarket';
+const gr=pcj.graded==='ok'?`gradati dalle vendite eBay (PokemonPriceTracker), convertiti a ${fmtIn(fx)} €/$`:`gradati da inserire a mano (${GM[pcj.graded]||'non trovati'})`;
+$('psrc').textContent=priceState==='missing'?`Nessun prezzo trovato per "${pcj.q}": inseriscili a mano dai link.`:`Fonti: ${raw}; ${gr}${pcj.product?' — '+pcj.product:''}, ${pcj.d}. "Grade 9" vale per PSA 9 e BGS 9.${pcj.tcg?.ambiguous?' Attenzione: più versioni della carta con lo stesso numero, verifica il set.':''}`}
 function fillPrices(){KEYS.forEach(k=>{const el=$('p_'+k);if(el!==document.activeElement)el.value=fmtIn(vals[k]);if(k==='raw')el.classList.toggle('need',!!last&&!okn(vals.raw))});
 const b=$('pRetry');b.hidden=priceState!=='error';b.disabled=pbusy;b.textContent=pbusy?'Cerco i prezzi…':'Riprova prezzi'}
 KEYS.forEach(k=>$('p_'+k).addEventListener('input',e=>{if(e.target.value.trim()===''){manual.delete(k);delete vals[k]}else{manual.add(k);vals[k]=num(e.target.value)}calc(false)}));
@@ -545,7 +549,7 @@ let h=`<p class="vt">${esc(k==='miss'?'Mancano i prezzi per decidere':$('verdict
 h+=`<div class="nums"><div><small>Raw ${esc(c[0])} · la tua copia</small><b>${isFinite(rawV)?eur(rawV):'–'}</b></div><div><small>${grader} ${esc(tg)} · netto vs raw</small><b class="${x?(x.net>0?'pos':'neg'):''}">${x?signed(x.net):'–'}</b></div></div>`;
 if(x&&y&&y.net>x.net+5)h+=`<div class="note"><span>Con ${o}: netto ${signed(y.net)}</span><button type="button" class="ghost small" data-act="use" data-g="${o}">Usa ${o}</button></div>`;
 if(cur&&!cur.back)h+=`<div class="note"><span>Stima solo dal fronte: retro non controllato.</span><button type="button" class="ghost small" data-act="back">Aggiungi retro</button></div>`;
-if(k==='miss'){const m=priceState==='unavailable'?'Prezzi live non collegati.':priceState==='error'?'PriceCharting non ha risposto.':priceState==='missing'?'Prezzi non trovati su PriceCharting.':'Manca il prezzo raw NM.';
+if(k==='miss'){const m=priceState==='unavailable'?'Prezzi live non collegati.':priceState==='error'?'Il servizio prezzi non ha risposto.':priceState==='missing'?'Prezzi non trovati.':'Manca il prezzo raw NM.';
 h+=`<div class="note warn"><span>${m}</span><span class="nb">${priceState==='error'?`<button type="button" class="ghost small" data-act="retryp"${pbusy?' disabled':''}>${pbusy?'Cerco…':'Riprova'}</button>`:''}</span></div>`}
 const A=k==='miss'?[['prices','Prezzi a mano'],['raw','Vedi raw']]:k==='go'?[['grading','Vedi grading'],['raw','Vendi raw']]:[['raw','Vendi raw'],['grading','Vedi grading']];
 h+=`<div class="acts"><button type="button" data-act="${A[0][0]}">${A[0][1]}</button><button type="button" class="ghost" data-act="${A[1][0]}">${A[1][1]}</button></div><button type="button" class="ghost small wide" data-act="new">Nuova carta</button>`;

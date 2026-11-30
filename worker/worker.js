@@ -10,8 +10,9 @@
 //   ANTHROPIC_API_KEY    segreto, se usi Claude API
 //   ANTHROPIC_MODEL      facoltativo, modello Claude da usare
 //   GEMINI_API_KEY       segreto, se usi Gemini
-//   GEMINI_MODEL         modello Gemini da usare (obbligatorio con Gemini)
-//   PRICECHARTING_TOKEN  segreto, token API di PriceCharting (abbonamento a pagamento)
+//   GEMINI_MODEL         facoltativo: se manca, il worker sceglie da solo l'ultimo modello Gemini "Flash" disponibile
+//   PPT_API_KEY          segreto, chiave gratuita di PokemonPriceTracker (prezzi PSA/BGS da eBay)
+// Prezzi raw: Cardmarket tramite TCGdex (gratis, senza chiave).
 
 const JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5";
@@ -33,7 +34,7 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     const url = new URL(req.url);
     try {
-      if (url.pathname === "/health") return json({ ok: true, ai: provider(env), prices: !!env.PRICECHARTING_TOKEN });
+      if (url.pathname === "/health") return json({ ok: true, ai: provider(env), model: provider(env) === "gemini" ? await geminiModel(env).catch(() => null) : null, prices: { raw: "tcgdex", graded: !!env.PPT_API_KEY } });
       if (!cors["Access-Control-Allow-Origin"]) throw new HttpError(403, "origin_not_allowed", "Sito non autorizzato");
       await verifyUser(req, env);
       if (url.pathname === "/analyze" && req.method === "POST") return json(await analyze(await readJson(req), env));
@@ -101,8 +102,8 @@ async function verifyUser(req, env) {
 function provider(env) {
   const p = String(env.AI_PROVIDER || "").toLowerCase();
   if (p === "anthropic" || p === "gemini") return p;
-  if (env.ANTHROPIC_API_KEY) return "anthropic";
   if (env.GEMINI_API_KEY) return "gemini";
+  if (env.ANTHROPIC_API_KEY) return "anthropic";
   return null;
 }
 
@@ -142,9 +143,23 @@ async function anthropic(prompt, images, env) {
   return { text, provider: "anthropic", model: d.model || model, usage: d.usage || null };
 }
 
+let gemModel = null;
+async function geminiModel(env) {
+  if (env.GEMINI_MODEL) return env.GEMINI_MODEL;
+  if (gemModel) return gemModel;
+  const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", { headers: { "x-goog-api-key": env.GEMINI_API_KEY } });
+  if (!r.ok) throw upstreamError(r.status, "Gemini");
+  const d = await r.json();
+  const ver = n => (n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1] * 1;
+  const names = (d.models || []).filter(m => (m.supportedGenerationMethods || []).includes("generateContent")).map(m => String(m.name).replace(/^models\//, ""));
+  const flash = names.filter(n => /^gemini-\d+(\.\d+)?-flash$/.test(n)).sort((a, b) => ver(b) - ver(a));
+  gemModel = flash[0] || names.find(n => n === "gemini-flash-latest") || names.find(n => /flash/.test(n) && !/lite|image|tts|live|audio/.test(n));
+  if (!gemModel) throw new HttpError(503, "ai_not_configured", "Nessun modello Gemini Flash disponibile per questa chiave");
+  return gemModel;
+}
+
 async function gemini(prompt, images, env) {
-  const model = env.GEMINI_MODEL;
-  if (!model) throw new HttpError(503, "ai_not_configured", "Manca GEMINI_MODEL nel worker");
+  const model = await geminiModel(env);
   const parts = images.map(im => ({ inline_data: { mime_type: im.type, data: im.data } }));
   parts.push({ text: prompt });
   const base = "https://generativelanguage.googleapis.com/v1beta/models/";
@@ -159,32 +174,76 @@ async function gemini(prompt, images, env) {
   return { text, provider: "gemini", model, usage: d.usageMetadata || null };
 }
 
-/* ---------- prezzi: PriceCharting API (uso interno, solo Leo) ---------- */
+/* ---------- prezzi gratuiti: TCGdex (Cardmarket, raw) + PokemonPriceTracker (gradati) ---------- */
 
-const PC_FIELDS = { ungraded: "loose-price", psa8: "new-price", grade9: "graded-price", bgs95: "box-only-price", psa10: "manual-only-price", bgs10: "bgs-10-price", bgs10black: "condition-20-price", cgc10: "condition-17-price" };
+const norm = x => String(x || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+const numOf = x => { const m = String(x || "").match(/([A-Za-z]*\d+)\s*\/\s*([A-Za-z]*\d+)/) || String(x || "").match(/([A-Za-z]*\d+)/); return m ? { n: m[1].replace(/^0+(?=\d)/, "").toLowerCase(), tot: m[2] ? m[2].replace(/^0+(?=\d)/, "").toLowerCase() : null } : null; };
+const okJson = async (url, init) => { const r = await fetch(url, init); if (!r.ok) { const e = new Error("http " + r.status); e.status = r.status; throw e; } return r.json(); };
+
+async function cached(ctx, key, ttl, fn) {
+  const cache = typeof caches !== "undefined" ? caches.default : null;
+  const req = new Request("https://grading-lab.cache/" + key);
+  if (cache) { const hit = await cache.match(req); if (hit) return hit.json(); }
+  const val = await fn();
+  if (cache && ctx && val) ctx.waitUntil(cache.put(req, new Response(JSON.stringify(val), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=" + ttl } })));
+  return val;
+}
+
+// carta su TCGdex: nome + numero stampato (+ totale del set e nome del set per distinguere ristampe)
+async function tcgdex(name, number, set, ctx) {
+  const num = numOf(number); if (!name) return null;
+  for (const lang of ["en", "it"]) {
+    const list = await cached(ctx, `tcgdex/${lang}/${encodeURIComponent(norm(name))}`, DAY, () => okJson(`https://api.tcgdex.net/v2/${lang}/cards?name=${encodeURIComponent(name)}`).catch(() => null));
+    if (!Array.isArray(list) || !list.length) continue;
+    let cands = num ? list.filter(c => String(c.localId || "").replace(/^0+(?=\d)/, "").toLowerCase() === num.n) : [];
+    if (!cands.length) continue;
+    const det = (await Promise.all(cands.slice(0, 6).map(c => cached(ctx, `tcgdex/${lang}/card/${c.id}`, DAY / 2, () => okJson(`https://api.tcgdex.net/v2/${lang}/cards/${encodeURIComponent(c.id)}`).catch(() => null))))).filter(Boolean);
+    const score = c => { let s = 0; const cc = c.set && c.set.cardCount || {};
+      if (num && num.tot && (String(cc.official) === num.tot || String(cc.total) === num.tot)) s += 3;
+      if (set && c.set && norm(c.set.name) && (norm(set).includes(norm(c.set.name)) || norm(c.set.name).includes(norm(set)))) s += 2;
+      return s; };
+    det.sort((a, b) => score(b) - score(a));
+    const best = det[0]; if (!best) continue;
+    const cm = (best.pricing && best.pricing.cardmarket) || {};
+    const pick = (...ks) => { for (const k of ks) if (typeof cm[k] === "number" && cm[k] > 0) return cm[k]; return null; };
+    const holo = best.variants && best.variants.holo && !best.variants.normal;
+    return { id: best.id, set: best.set && best.set.name, number: best.localId + (best.set && best.set.cardCount ? "/" + best.set.cardCount.official : ""), rarity: best.rarity,
+      ambiguous: det.length > 1 && score(det[0]) === score(det[1]),
+      raw: holo ? pick("avg30-holo", "trend-holo", "avg30", "trend") : pick("avg30", "trend", "avg30-holo", "trend-holo"), cmDate: cm.updated || null };
+  }
+  return null;
+}
+
+// prezzi gradati: vendite eBay da PokemonPriceTracker (piano gratuito: 100 crediti al giorno)
+function gradeVal(o) { if (o == null) return null; if (typeof o === "number") return o > 0 ? o : null;
+  for (const k of ["smartMarketPrice", "medianPrice", "averagePrice", "avg", "average", "price"]) if (typeof o[k] === "number" && o[k] > 0) return o[k]; return null; }
+async function ppt(q, number, lang, env, ctx) {
+  if (!env.PPT_API_KEY || !q) return null;
+  const url = "https://www.pokemonpricetracker.com/api/v2/cards?includeEbay=true&limit=3&search=" + encodeURIComponent(q) + (lang === "ja" ? "&language=japanese" : "");
+  const d = await cached(ctx, "ppt/" + encodeURIComponent(norm(q)) + "/" + lang, DAY, () => okJson(url, { headers: { Authorization: "Bearer " + env.PPT_API_KEY } }));
+  const list = Array.isArray(d && d.data) ? d.data : Array.isArray(d) ? d : d && d.data ? [d.data] : [];
+  if (!list.length) return null;
+  const num = numOf(number);
+  const card = (num && list.find(c => numOf(c.cardNumber || c.number || c.localId) && numOf(c.cardNumber || c.number || c.localId).n === num.n)) || list[0];
+  const e = card.ebay || {}, g = e.salesByGrade || e.grades || e;
+  const get = (...ks) => { for (const k of ks) { const v = gradeVal(g[k]); if (v) return v; } return null; };
+  return { product: [card.setName || (card.set && card.set.name), card.name, card.cardNumber || card.number].filter(Boolean).join(" · "),
+    psa8: get("psa8"), grade9: get("psa9"), psa10: get("psa10"), bgs95: get("bgs9.5", "bgs95", "bgs9_5"), bgs10: get("bgs10"),
+    ungradedUsd: card.prices && typeof card.prices.market === "number" ? card.prices.market : null };
+}
 
 async function prices(params, env, ctx) {
-  if (!env.PRICECHARTING_TOKEN) throw new HttpError(503, "prices_not_configured", "Token PriceCharting non configurato nel worker");
-  const q = (params.get("q") || "").trim().slice(0, 200), id = (params.get("id") || "").replace(/\D/g, "");
-  if (!q && !id) throw new HttpError(400, "bad_request", "Serve q oppure id");
-  const cacheKey = new Request("https://grading-lab.cache/pc?" + (id ? "id=" + id : "q=" + encodeURIComponent(q.toLowerCase())));
-  const cache = typeof caches !== "undefined" ? caches.default : null;
-  if (cache) { const hit = await cache.match(cacheKey); if (hit) return { ...(await hit.json()), cached: true }; }
-  // l'API accetta al massimo una chiamata al secondo
-  const wait = lastPriceCall + 1100 - Date.now();
-  if (wait > 0) await new Promise(r => setTimeout(r, wait));
-  lastPriceCall = Date.now();
-  const api = "https://www.pricecharting.com/api/product" + "?t=" + encodeURIComponent(env.PRICECHARTING_TOKEN) + (id ? "&id=" + id : "&q=" + encodeURIComponent(q));
-  const r = await fetch(api);
-  if (r.status === 429) throw new HttpError(429, "rate_limited", "Troppe richieste a PriceCharting");
-  if (!r.ok) throw new HttpError(503, "unavailable", "PriceCharting non disponibile");
-  const d = await r.json();
-  let out;
-  if (d.status !== "success") out = { found: false, q, message: d["error-message"] || "Nessun risultato" };
-  else {
-    out = { found: true, q, id: d.id, product: [d["console-name"], d["product-name"]].filter(Boolean).join(" — "), currency: "USD", date: new Date().toISOString().slice(0, 10) };
-    for (const [k, f] of Object.entries(PC_FIELDS)) out[k] = typeof d[f] === "number" && d[f] > 0 ? d[f] / 100 : null;
-  }
-  if (cache && ctx) ctx.waitUntil(cache.put(cacheKey, new Response(JSON.stringify(out), { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=" + DAY } })));
+  const name = (params.get("name") || "").slice(0, 80), number = (params.get("number") || "").slice(0, 20), set = (params.get("set") || "").slice(0, 80);
+  const q = (params.get("q") || [name, number, set].join(" ")).trim().slice(0, 200), lang = (params.get("lang") || "en").slice(0, 2);
+  if (!q && !name) throw new HttpError(400, "bad_request", "Serve il nome della carta");
+  const [t, p] = await Promise.all([
+    tcgdex(name || q.split(" ")[0], number, set, ctx).catch(() => null),
+    ppt(q, number, lang, env, ctx).catch(e => ({ error: e.status === 429 ? "rate_limited" : e.status === 401 || e.status === 403 ? "key_invalid" : "unavailable" }))
+  ]);
+  const g = p && !p.error ? p : {};
+  const out = { found: !!((t && t.raw) || g.psa10 || g.grade9 || g.psa8), q, date: new Date().toISOString().slice(0, 10),
+    tcgdex: t, product: [t && t.set, t && t.number].filter(Boolean).join(" ") || g.product || null,
+    rawEur: t && t.raw || null, ungraded: g.ungradedUsd || null, psa8: g.psa8 || null, grade9: g.grade9 || null, psa10: g.psa10 || null, bgs95: g.bgs95 || null, bgs10: g.bgs10 || null,
+    graded: env.PPT_API_KEY ? (p && p.error ? p.error : "ok") : "not_configured" };
   return out;
 }

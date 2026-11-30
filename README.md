@@ -9,7 +9,9 @@ La perizia delle carte Pokémon di Leo. Scatti fronte e retro e ottieni:
 Webapp indipendente da Claude, sulla stessa base del Binder Johto:
 - **sito** su GitHub Pages, gratuito;
 - **accesso e storico** su Firebase, lo stesso progetto del Binder (piano gratuito);
-- **server** su Cloudflare Workers, gratuito, che custodisce la chiave dell'AI e il token PriceCharting.
+- **server** su Cloudflare Workers, gratuito, che custodisce le chiavi.
+
+Uso gratuito: analisi con Gemini (piano gratuito di Google), prezzi raw da Cardmarket tramite TCGdex (gratis, senza chiave), prezzi PSA/BGS dalle vendite eBay tramite PokemonPriceTracker (piano gratuito, 100 crediti al giorno). Nel piano gratuito Google può usare le richieste per migliorare i suoi prodotti.
 
 Si installa sul telefono con "Aggiungi a schermata Home". L'app si apre anche senza rete, ma l'analisi e i prezzi richiedono la connessione.
 
@@ -17,13 +19,13 @@ Si installa sul telefono con "Aggiungi a schermata Home". L'app si apre anche se
 - **Il telefono** scatta e riduce le foto, poi mostra referto, condizione raw, convenienza del grading e storico.
 - **Il worker Cloudflare** (`worker/worker.js`):
   - verifica che chi chiama sia l'account di Leo;
-  - manda le foto al modello AI (Claude API oppure Gemini);
-  - chiede i prezzi a PriceCharting, al massimo una volta al secondo, con cache di 24 ore.
+  - manda le foto a Gemini (sceglie da solo l'ultimo modello Flash; in alternativa supporta Claude API);
+  - cerca la carta su TCGdex (numero e totale del set per distinguere ristampe) e ne prende il prezzo Cardmarket;
+  - chiede i prezzi gradati a PokemonPriceTracker, con cache di 24 ore per risparmiare crediti.
 
   Le chiavi stanno solo qui, mai nel sito.
 - **Firebase** gestisce l'accesso e la collezione `grading`, con le perizie salvate e sincronizzate tra i dispositivi.
 
-I dati PriceCharting sono concessi per uso interno: per questo l'app risponde solo all'account di Leo.
 
 ## Attivazione (una volta sola)
 
@@ -35,12 +37,11 @@ L'app sarà su `https://leocippe-png.github.io/grading-lab/`.
 - **Firestore → Regole**: incolla `firestore.rules` e pubblica. Contiene le regole del Binder più il blocco `grading`.
 - **Authentication → Impostazioni → Domini autorizzati**: controlla che ci sia `leocippe-png.github.io`. C'è già, se il Binder funziona da lì.
 
-### 3. Chiave AI (scegline una)
-- **Claude API**: console.anthropic.com → API Keys → crea una chiave e aggiungi credito. Si paga a consumo, per ogni analisi.
-- **Gemini**: aistudio.google.com → Get API key. Serve anche il nome del modello da mettere in `GEMINI_MODEL`.
+### 3. Chiave Gemini (gratis)
+aistudio.google.com → Get API key → crea la chiave. Non serve la carta.
 
-### 4. Token PriceCharting
-Serve un abbonamento a pagamento. Il token, di 40 caratteri, si trova in Subscriptions → pulsante "API/Download".
+### 4. Chiave PokemonPriceTracker (gratis)
+pokemonpricetracker.com → registrati → API → copia la chiave del piano gratuito.
 
 ### 5. Worker Cloudflare
 1. Crea un account gratuito su cloudflare.com, poi vai in Workers & Pages → Create → Worker. Chiamalo `grading-lab` e premi Deploy.
@@ -50,11 +51,11 @@ Serve un abbonamento a pagamento. Il token, di 40 caratteri, si trova in Subscri
    - `OWNER_UID` = `SvNboXHbUnNilhE40d3hB6wNIsF3`
    - `ALLOWED_ORIGINS` = `https://leocippe-png.github.io`
 4. Aggiungi i segreti, di tipo "Secret":
-   - `ANTHROPIC_API_KEY` (oppure `GEMINI_API_KEY`, più la variabile `GEMINI_MODEL`);
-   - `PRICECHARTING_TOKEN`.
-5. Copia l'indirizzo del worker, ad esempio `https://grading-lab.<nome>.workers.dev`. Aprendo `<indirizzo>/health` devi vedere `"ai":"anthropic"` (o `"gemini"`) e `"prices":true`.
+   - `GEMINI_API_KEY`;
+   - `PPT_API_KEY`.
+5. Copia l'indirizzo del worker, ad esempio `https://grading-lab.<nome>.workers.dev`. Aprendo `<indirizzo>/health` devi vedere `"ai":"gemini"`, il nome del modello e `"graded":true`.
 
-In alternativa, da computer con la riga di comando: dentro `worker/` lancia `npx wrangler deploy`, poi `npx wrangler secret put ANTHROPIC_API_KEY` e `npx wrangler secret put PRICECHARTING_TOKEN`.
+In alternativa, da computer con la riga di comando: dentro `worker/` lancia `npx wrangler deploy`, poi `npx wrangler secret put GEMINI_API_KEY` e `npx wrangler secret put PPT_API_KEY`.
 
 ### 6. Collega il sito al worker
 In `config.js` imposta `window.WORKER_URL = "https://grading-lab.<nome>.workers.dev";` e pubblica.
@@ -72,11 +73,6 @@ Apri `https://leocippe-png.github.io/grading-lab/`, accedi con l'account del Bin
 - `test/`: test dell'app con Playwright (`python3 test/test_app.py`). Simula Firebase e il worker.
 
 ## Fonti dei dati
-- **Prezzi**: PriceCharting API. I prezzi arrivano in centesimi di dollaro. Mappatura dei campi:
-  - `loose-price` = raw;
-  - `new-price` = grado 8/8.5;
-  - `graded-price` = grado 9;
-  - `box-only-price` = 9.5;
-  - `manual-only-price` = PSA 10;
-  - `bgs-10-price` = BGS 10.
+- **Prezzi raw**: Cardmarket (media a 30 giorni) tramite l'API pubblica di TCGdex.
+- **Prezzi gradati**: vendite eBay PSA/BGS tramite PokemonPriceTracker, in dollari convertiti in euro.
 - **Standard di grading**: PSA, BGS e la scala condizioni di Cardmarket, già nel prompt della perizia.

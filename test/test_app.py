@@ -49,7 +49,7 @@ async def mk(b, w, h, scheme, scen):
         await route.fulfill(content_type='application/javascript', body=FB if 'app-compat' in route.request.url else '')
     await pg.route('**/www.gstatic.com/**', gstatic)
     async def config(route):
-        r = await route.fetch(); body = (await r.text()).replace('window.WORKER_URL = "";', 'window.WORKER_URL = "https://grading-lab.test.workers.dev";')
+        r = await route.fetch(); body = re.sub(r'window\.WORKER_URL = "[^"]*";', 'window.WORKER_URL = "https://grading-lab.test.workers.dev";', await r.text())
         await route.fulfill(response=r, body=body)
     await pg.route('**/config.js', config)
     async def worker(route):
@@ -61,7 +61,7 @@ async def mk(b, w, h, scheme, scen):
             return await route.fulfill(content_type='application/json', body=json.dumps({'text': '```json\n' + json.dumps(RESULT) + '\n```', 'provider': 'anthropic', 'model': 'm'}))
         if '/prices' in req.url:
             if scen.get('prices') == 'missing': return await route.fulfill(content_type='application/json', body=json.dumps({'found': False, 'q': 'x'}))
-            return await route.fulfill(content_type='application/json', body=json.dumps({'found': True, 'product': 'Pokemon Evolving Skies — Umbreon VMAX #215', 'ungraded': 1465.58, 'psa8': 1500, 'grade9': 1832.5, 'psa10': 3390.31, 'bgs95': 2284.86, 'bgs10': 4925, 'date': '2026-11-30'}))
+            return await route.fulfill(content_type='application/json', body=json.dumps({'found': True, 'product': 'Evolving Skies 215/203', 'rawEur': 1260.4, 'tcgdex': {'id': 'swsh7-215', 'ambiguous': False}, 'graded': 'ok', 'ungraded': None, 'psa8': 1500, 'grade9': 1832.5, 'psa10': 3390.31, 'bgs95': 2284.86, 'bgs10': 4925, 'date': '2026-11-30'}))
         await route.fulfill(status=404, body='{}')
     await pg.route('**/grading-lab.test.workers.dev/**', worker)
     if scen.get('seed'):
@@ -86,13 +86,20 @@ async def main():
         expect(not await pg.is_visible('#login'), 'accesso riuscito -> app visibile')
         await pg.set_input_files('#gF', A + 'front.png'); await pg.wait_for_timeout(500)
         await pg.set_input_files('#gB', A + 'back.png'); await pg.wait_for_timeout(500)
-        await pg.click('#go'); await pg.wait_for_selector('#out:not([hidden])', timeout=8000); await pg.wait_for_timeout(400)
+        await pg.click('#go')
+        try:
+            await pg.wait_for_selector('#out:not([hidden])', timeout=8000)
+        except Exception:
+            await pg.screenshot(path=SHOTS + 'debug.png'); print('STATUS', await pg.text_content('body'))
+            raise
+        await pg.wait_for_timeout(400)
         an = [r for r in reqs if '/analyze' in r[1]][-1]
         expect(an[2] == 'Bearer tok-leo', 'analisi con token di accesso')
         body = json.loads(an[3]); expect(len(body['images']) == 2 and body['images'][0]['type'] == 'image/jpeg' and len(body['images'][0]['data']) > 1000, 'due foto inviate in base64')
         expect('Umbreon VMAX' in await pg.text_content('#rName'), 'referto con il nome della carta')
         pr = [r for r in reqs if '/prices' in r[1]][-1]; expect('Umbreon' in pr[1] and pr[2] == 'Bearer tok-leo', 'prezzi chiesti al server con la query della carta')
-        expect('PriceCharting' in await pg.text_content('#psrc'), 'fonte prezzi indicata')
+        t = await pg.text_content('#psrc'); expect('Cardmarket' in t and 'PokemonPriceTracker' in t, 'fonti prezzi indicate')
+        pr2 = [r for r in reqs if '/prices' in r[1]][-1][1]; expect('name=Umbreon' in pr2 and 'number=215' in pr2, 'nome e numero passati al server prezzi')
         await pg.screenshot(path=SHOTS + '02-perizia-390-light.png')
         o = await pg.evaluate(CHECK, 'perizia'); expect(o['ok'], f"perizia senza overflow {o['sw']}/{o['iw']} {o['over']}")
         await pg.click('[data-t=grading]'); await pg.wait_for_timeout(300)
@@ -132,7 +139,7 @@ async def main():
         ctx, pg = await mk(b, 390, 844, 'light', {'prices': 'missing'})
         await login(pg); await pg.set_input_files('#gF', A + 'front.png'); await pg.wait_for_timeout(500)
         await pg.click('#go'); await pg.wait_for_selector('#out:not([hidden])', timeout=8000); await pg.wait_for_timeout(300)
-        expect('non ha prezzi' in await pg.text_content('#psrc'), 'prezzi non trovati -> inserimento a mano')
+        expect('Nessun prezzo trovato' in await pg.text_content('#psrc'), 'prezzi non trovati -> inserimento a mano')
         await ctx.close()
 
         ctx, pg = await mk(b, 390, 844, 'light', {})
@@ -146,4 +153,7 @@ async def main():
     print(f'RISULTATO: {len(results) - len(fails)}/{len(results)} OK', 'FALLITI:', fails)
     sys.exit(1 if fails or errors else 0)
 
-asyncio.run(main())
+try:
+    asyncio.run(main())
+finally:
+    print("ERR:", errors[:5])

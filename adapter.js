@@ -48,7 +48,11 @@
   var sample = function (input, opts) { return analyzeText(input, opts); };
   sample.json = async function (input, opts) { return parseJson((await analyzeText(input, opts)).text); };
   sample.limits = async function () { return { images: true }; };
-  var prices = { lookup: function (q) { return call("/prices?q=" + encodeURIComponent(q)); } };
+  var prices = { lookup: function (o) {
+    if (typeof o === "string") o = { q: o };
+    var qs = Object.keys(o).filter(function (k) { return o[k]; }).map(function (k) { return k + "=" + encodeURIComponent(String(o[k])); }).join("&");
+    return call("/prices?" + qs);
+  } };
 
   window.claude = { use: async function (name) { if (name === "sample") return sample; if (name === "prices") return prices; return null; } };
 
