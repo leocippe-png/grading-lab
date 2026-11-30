@@ -1,0 +1,10 @@
+name = "grading-lab"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "binder-johto"
+OWNER_UID = "SvNboXHbUnNilhE40d3hB6wNIsF3"
+ALLOWED_ORIGINS = "https://leocippe-png.github.io"
+# Segreti da impostare con `wrangler secret put` o dal pannello Cloudflare:
+# ANTHROPIC_API_KEY (oppure GEMINI_API_KEY + GEMINI_MODEL), PRICECHARTING_TOKEN
