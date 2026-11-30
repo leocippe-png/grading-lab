@@ -12,4 +12,4 @@ window.FIREBASE_CONFIG = {
 // UID dell'account di Leo: l'unico che può usare l'app.
 window.OWNER_UID = "SvNboXHbUnNilhE40d3hB6wNIsF3";
 // Indirizzo del worker Cloudflare (vedi README.md, passo 5), es. "https://grading-lab.tuonome.workers.dev"
-window.WORKER_URL = "";
+window.WORKER_URL = "https://grading-lab.leocippe.workers.dev";
